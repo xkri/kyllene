@@ -2,6 +2,8 @@ package dev.hermeskotlin.ui.focusfeed
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 
 class PageSettlingTest {
     private val page = PageSettling()
@@ -68,5 +70,37 @@ class PageSettlingTest {
     fun aPageThatStopsAnsweringIsNotCoveredForever() {
         page.begin(now)
         assertEquals(8_000L to PageVerdict.Show, run { t -> if (t == 0L) posts("a") else null })
+    }
+
+    @Test
+    fun aBusyPageIsNotAskedAgainAndAgain() {
+        val glances = PageGlances()
+        val asked = (0L until 2_000L step 100).mapNotNull { glances.ask(it) }
+        assertEquals(1, asked.size)
+        glances.answer(asked.single(), posts("a"))
+        assertEquals(posts("a"), glances.take())
+        assertNull(glances.take())
+        assertNotNull(glances.ask(2_000))
+    }
+
+    @Test
+    fun aLostQuestionIsAskedAgainAndItsLateAnswerDoesNotCount() {
+        val glances = PageGlances()
+        val lost = assertNotNull(glances.ask(0))
+        val next = assertNotNull(glances.ask(2_000))
+        glances.answer(lost, posts("old"))
+        assertNull(glances.take())
+        glances.answer(next, posts("new"))
+        assertEquals(posts("new"), glances.take())
+    }
+
+    @Test
+    fun anAnswerFromBeforeThePageChangedDoesNotCount() {
+        val glances = PageGlances()
+        val before = assertNotNull(glances.ask(0))
+        glances.begin()
+        glances.answer(before, posts("old"))
+        assertNull(glances.take())
+        assertNotNull(glances.ask(100))
     }
 }

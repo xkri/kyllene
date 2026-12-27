@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -69,6 +70,7 @@ import dev.hermeskotlin.ui.resources.Res
 import dev.hermeskotlin.ui.resources.common_back
 import dev.hermeskotlin.ui.resources.focus_feed_open_in_browser
 import dev.hermeskotlin.ui.resources.plugins_close_page
+import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.stringResource
 
 /** A web page opened from the feed, and whether the feed's filter was on (YouTube then stays closed). */
@@ -124,6 +126,8 @@ private fun FocusFeed(url: String, onClose: () -> Unit) {
     // The feed's page could not be loaded at all.
     var failed by remember { mutableStateOf(false) }
     var life by remember { mutableIntStateOf(0) }
+    // It has not answered for a long time; it still shows if it comes after all.
+    var late by remember { mutableStateOf(false) }
 
     // An article that a post links to opens over Reddit; YouTube and X go to their apps, as from the feed.
     fun openOutside(link: String) {
@@ -208,6 +212,13 @@ private fun FocusFeed(url: String, onClose: () -> Unit) {
             loadUrl(url)
         }
     }
+    LaunchedEffect(feed, ready) {
+        late = false
+        if (!ready) {
+            delay(LONGEST_LOAD_MS)
+            late = true
+        }
+    }
     DisposableEffect(player) {
         player?.begin()
         onDispose { player?.end() }
@@ -244,13 +255,14 @@ private fun FocusFeed(url: String, onClose: () -> Unit) {
         Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             key(feed) { WebPage(feed) }
             Cover(!ready, name = null, ground = Color.Black)
-            if (failed) {
+            if (failed || late) {
                 Text(
                     "Focus Feed did not open. Tap to try again.",
                     style = Theme[typography][body],
                     color = Color.White,
                     modifier = Modifier.fillMaxSize().background(Color.Black).clickable {
                         failed = false
+                        late = false
                         ready = false
                         life++
                     }.padding(24.dp),
@@ -340,11 +352,18 @@ private fun PageReader(page: ReadPage, video: FullScreenVideo, onClose: () -> Un
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val link = request.url.toString()
                     // Pages only: nothing here may start another app by itself.
-                    return when (focusFeedLink(link, page.url)) {
+                    val stopped = when (focusFeedLink(link, page.url)) {
                         FocusFeedLink.Other -> true
                         FocusFeedLink.YouTube -> request.isForMainFrame && page.filtered
                         else -> false
                     }
+                    // A page that only sends one on to an app, say: nothing else is coming to lift the cover.
+                    if (stopped && request.isForMainFrame) there = true
+                    return stopped
+                }
+
+                override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                    if (request.isForMainFrame) there = true // the browser's own page says what went wrong
                 }
 
                 override fun onPageCommitVisible(view: WebView, url: String?) {
@@ -371,6 +390,10 @@ private fun PageReader(page: ReadPage, video: FullScreenVideo, onClose: () -> Un
             }
             loadUrl(page.url)
         }
+    }
+    LaunchedEffect(view) {
+        delay(LONGEST_LOAD_MS)
+        there = true
     }
     DisposableEffect(view) {
         val feed = video.page
@@ -454,6 +477,8 @@ private fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+/** A cover lies over a page no longer than this. */
+private const val LONGEST_LOAD_MS = 20_000L
 private const val READER_PROFILE = "focus-feed-pages"
 private const val YOUTUBE_APP = "com.google.android.youtube"
 private const val X_APP = "com.twitter.android"

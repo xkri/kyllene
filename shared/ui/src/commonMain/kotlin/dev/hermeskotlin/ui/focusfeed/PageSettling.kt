@@ -17,6 +17,46 @@ internal enum class PageFill {
 internal enum class PageVerdict { Wait, Show, GiveUp }
 
 /**
+ * Asks a page how it looks, one question at a time. A page that is busy answers late; questions that pile up meanwhile
+ * would all be worked off after it, and keep it from scrolling for that much longer.
+ */
+internal class PageGlances {
+    private var number = 0
+    private var askedAt = NOT_ASKED
+    private var seen: PageLook? = null
+
+    /** Forgets what was asked before; an answer to that no longer counts. */
+    fun begin() {
+        number++
+        askedAt = NOT_ASKED
+        seen = null
+    }
+
+    /** The number of a question to ask now; null while the one before it may still be answered. */
+    fun ask(now: Long): Int? {
+        if (askedAt != NOT_ASKED && now - askedAt < PATIENCE) return null
+        askedAt = now
+        return ++number
+    }
+
+    fun answer(question: Int, look: PageLook?) {
+        if (question != number) return
+        askedAt = NOT_ASKED
+        seen = look
+    }
+
+    /** What the page answered since the last call. */
+    fun take(): PageLook? = seen.also { seen = null }
+
+    private companion object {
+        const val NOT_ASKED = -1L
+
+        /** A question can be lost with the document it was put to. */
+        const val PATIENCE = 2_000L
+    }
+}
+
+/**
  * Decides when a page that is being loaded may be seen. Reddit's pages build in pieces, and until a new page is there
  * the browser keeps the one before it; both stay covered. Looks come every tenth of a second or so.
  */

@@ -76,7 +76,7 @@ internal class RedditVisit(
 
     private val main = Handler(Looper.getMainLooper())
     private val settling = PageSettling()
-    private var glance: PageLook? = null
+    private val glances = PageGlances()
     private var awake = false
     private var gone = false
     private var retry = link
@@ -91,12 +91,13 @@ internal class RedditVisit(
     private val tick = object : Runnable {
         override fun run() {
             if (!covered || !awake || failed) return
-            val seen = glance
-            glance = null
-            when (settling.look(seen, SystemClock.elapsedRealtime())) {
+            val now = SystemClock.elapsedRealtime()
+            when (settling.look(glances.take(), now)) {
                 PageVerdict.Wait -> Unit
                 PageVerdict.Show -> {
                     covered = false
+                    // After a step back too, which loads nothing: the page before may have left this one held still.
+                    view.evaluateJavascript(REDDIT_LOOK_SCRIPT, null)
                     return onChange(this@RedditVisit)
                 }
                 PageVerdict.GiveUp -> {
@@ -104,7 +105,9 @@ internal class RedditVisit(
                     return fail(link)
                 }
             }
-            view.evaluateJavascript(REDDIT_GLANCE_SCRIPT) { glance = readGlance(it) }
+            glances.ask(now)?.let { question ->
+                view.evaluateJavascript(REDDIT_GLANCE_SCRIPT) { glances.answer(question, readGlance(it)) }
+            }
             main.postDelayed(this, 100)
         }
     }
@@ -189,7 +192,7 @@ internal class RedditVisit(
 
     private fun watch() {
         settling.begin(SystemClock.elapsedRealtime())
-        glance = null
+        glances.begin()
         main.removeCallbacks(tick)
         main.post(tick)
     }
