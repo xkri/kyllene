@@ -10,7 +10,7 @@ internal enum class PageFill {
     /** Some page: an error, a question, an empty list. */
     Text,
 
-    /** Posts or comments. */
+    /** Posts or comments, or a picture or a video by itself. */
     Posts,
 }
 

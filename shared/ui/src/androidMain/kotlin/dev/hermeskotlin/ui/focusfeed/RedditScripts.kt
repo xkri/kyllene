@@ -56,6 +56,8 @@ internal const val REDDIT_LOOK_SCRIPT = """
   var outer = new MutationObserver(function() { plan(); }), watched = [];
   function watch(e) {
     if (watched.indexOf(e) >= 0) return;
+    // Those Reddit has since taken away would be kept for ever.
+    watched = watched.filter(function(one) { return one.isConnected; });
     watched.push(e);
     outer.observe(e, { attributes: true, attributeFilter: ['class', 'style', 'inert'] });
   }
@@ -120,7 +122,7 @@ internal const val REDDIT_LOOK_SCRIPT = """
   }
 
   // What holds the page still: a dialog, a picture or a menu does so rightly, and only for as long as it is there.
-  var heldSince = 0, again = 0, content = [];
+  var heldSince = 0, again = 0, freed = 0, content = [];
   /** What the page's own content is in. Kept while it is there: a long page is slow to search. */
   function app() {
     if (content.length < 2 || !content.every(function(e) { return e.isConnected; })) {
@@ -174,10 +176,16 @@ internal const val REDDIT_LOOK_SCRIPT = """
   }
   var dialogs = 'dialog[open], [aria-modal="true"], [role="dialog"], [role="alertdialog"], #blocking-modal, [id*="nsfw"], [bundlename*="nsfw"]';
   var menus = '[role="menu"], [role="listbox"], [popover]';
+  /** A low strip pinned across the top or the bottom, like the one comments are written in: a part of the page. */
+  function bar(e) {
+    var box = e.getBoundingClientRect();
+    return box.height >= 24 && box.height <= 120 && box.height < innerHeight * 0.6 && box.width >= innerWidth * 0.95 &&
+      (box.top <= 1 || box.bottom >= innerHeight - 1);
+  }
   /** At how many of the places looked at [e] has to be seen to lie over the page; 0 when it is a part of the page. */
   function needed(e) {
     var is = getComputedStyle(e).position;
-    var need = e.matches(dialogs) ? 5 : /fixed|absolute/.test(is) && e.matches(menus) ? 2 : is === 'fixed' ? 7 : 0;
+    var need = e.matches(dialogs) ? 5 : /fixed|absolute/.test(is) && e.matches(menus) ? 2 : is === 'fixed' && !bar(e) ? 7 : 0;
     return need && e.querySelector('main') ? 0 : need;
   }
   /** What the user sees lying over the page, also inside Reddit's own elements; null when there is nothing. */
@@ -221,50 +229,71 @@ internal const val REDDIT_LOOK_SCRIPT = """
     clearTimeout(again);
     var marked = [document.documentElement, document.body].filter(function(e) { return e.hasAttribute('data-ff-free'); }), held = holders();
     if (!marked.length && !held.length && !forced.length) { heldSince = 0; return; }
+    var wait = 600;
     if (over()) {
+      var body = document.body, y = scrollY, moved = marked.indexOf(body) >= 0;
       marked.forEach(function(e) { e.removeAttribute('data-ff-free'); });
       unforce();
+      // Where a fixed body says it stands is from before it was let go: the user may have scrolled since.
+      if (moved && body.style.top && getComputedStyle(body).position === 'fixed') body.style.top = -y + 'px';
       heldSince = 0;
     } else if (held.length) {
       // A dialog can come a moment after its page is held, so one look is not enough.
       if (!heldSince) heldSince = Date.now();
       if (Date.now() - heldSince >= 500) {
         heldSince = 0;
-        return free(held);
+        free(held);
+        freed = Date.now();
       }
-    } else return;
-    again = setTimeout(function() { try { letGo(); } catch (e) {} }, 600);
+    } else {
+      // A sheet inside Reddit's own elements can be drawn after the page was let go, and nothing tells of that.
+      if (Date.now() - freed > 5000) return;
+      wait = 1200;
+    }
+    again = setTimeout(function() { try { letGo(); } catch (e) {} }, wait);
   }
 
   // A page that stands where it stood after the swipe before is stuck: what may hold it is noted, and looked at again.
   // Nothing listens for scrolling or measures while a finger is down: on a long page that alone makes it stutter.
-  var from = null, stood = -1, notes = 0, warn = console.warn;
+  var from = null, on = null, stood = -1, notes = 0, warn = console.warn;
   function name(e) {
     var is = getComputedStyle(e), box = e.getBoundingClientRect();
     return [e.tagName.toLowerCase(), is.position, is.overflowY, is.touchAction.replace(/ /g, '-'), is.opacity, Math.round(box.width) + 'x' + Math.round(box.height)].join('/');
   }
-  function stuck(up) {
+  // A swipe on a part that scrolls by itself says nothing of the page.
+  function scrolls(e) {
+    for (; e && e !== document.body && e !== document.documentElement; e = e.assignedSlot || e.parentElement || (e.getRootNode() || {}).host) {
+      if (e.scrollHeight > e.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(e).overflowY)) return true;
+    }
+    return false;
+  }
+  function stuck(up, target) {
     var before = stood;
     stood = scrollY;
-    if (stood !== before || notes >= 8) return;
+    if (stood !== before || scrolls(target)) return;
     var held = holders(), room = up ? document.documentElement.scrollHeight - innerHeight - scrollY : scrollY;
     // At its end a page rightly stays where it is.
     if (room < 3 && !held.length) return;
-    notes++;
-    var seen = over(), spot = at(innerWidth / 2, innerHeight / 2);
-    warn.call(console, ['ff-held seen=' + (seen ? name(seen) : 'no'), 'room=' + Math.round(room), 'held=' + held.map(name),
-      'html=' + name(document.documentElement), 'body=' + name(document.body), 'spot=' + (spot ? name(spot) : '')].join(' '));
+    // Only the notes are counted: the page is let go however often it gets stuck.
+    if (notes < 8) {
+      notes++;
+      var seen = over(), spot = at(innerWidth / 2, innerHeight / 2);
+      warn.call(console, ['ff-held seen=' + (seen ? name(seen) : 'no'), 'room=' + Math.round(room), 'held=' + held.map(name),
+        'html=' + name(document.documentElement), 'body=' + name(document.body), 'spot=' + (spot ? name(spot) : '')].join(' '));
+    }
     letGo();
   }
   function hear(what, act) { window.addEventListener(what, act, { capture: true, passive: true }); }
   hear('touchstart', function(event) {
     from = event.touches.length === 1 ? event.touches[0] : null;
+    on = event.composedPath()[0];
   });
   hear('touchend', function(event) {
-    var to = event.changedTouches[0], down = from && to.clientY - from.clientY;
+    var to = event.changedTouches[0], down = from && to.clientY - from.clientY, target = on;
+    on = null;
     if (!from || Math.abs(down) < 60 || Math.abs(down) < 2 * Math.abs(to.clientX - from.clientX)) return;
     // The page hears of its own scrolling a frame or two later.
-    setTimeout(function() { try { stuck(down < 0); } catch (e) {} }, 300);
+    setTimeout(function() { try { stuck(down < 0, target); } catch (e) {} }, 300);
   });
 
   // The longer a look takes on this phone, the longer the page is left alone after it.
@@ -312,7 +341,9 @@ internal const val REDDIT_GLANCE_SCRIPT = """
       spots.push([e.tagName, Math.round(box.left), Math.round(box.top), Math.round(box.width), Math.round(box.height), e.childElementCount, e.tagName === 'IMG' ? e.complete : ''].join());
     }
     var posts = document.querySelector('shreddit-post, shreddit-comment, article, [data-testid="search-post-unit"], [data-testid="post-container"]');
-    var fill = posts ? 'Posts' : document.body.innerText.trim().length > 40 ? 'Text' : 'Blank';
+    // A picture or a video opened by itself is what was asked for.
+    var alone = /^(image|video)\//.test(document.contentType);
+    var fill = posts || alone ? 'Posts' : document.body.innerText.trim().length > 40 ? 'Text' : 'Blank';
     return [performance.timeOrigin, location.href, fill, spots.join(' ')].join('\n');
   } catch (e) { return ''; }
 })()

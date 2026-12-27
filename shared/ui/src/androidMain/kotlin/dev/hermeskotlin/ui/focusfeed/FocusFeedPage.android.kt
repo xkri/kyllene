@@ -358,7 +358,10 @@ private fun PageReader(page: ReadPage, video: FullScreenVideo, onClose: () -> Un
                         else -> false
                     }
                     // A page that only sends one on to an app, say: nothing else is coming to lift the cover.
-                    if (stopped && request.isForMainFrame) there = true
+                    if (stopped && request.isForMainFrame) {
+                        there = true
+                        if (view.hasNoPage()) onClose()
+                    }
                     return stopped
                 }
 
@@ -387,6 +390,7 @@ private fun PageReader(page: ReadPage, video: FullScreenVideo, onClose: () -> Un
             setDownloadListener { link, _, _, _, _ ->
                 there = true
                 if (link.startsWith("https://") || link.startsWith("http://")) runCatching { links.openUri(link) }
+                if (hasNoPage()) onClose()
             }
             loadUrl(page.url)
         }
@@ -438,6 +442,9 @@ private fun PageReader(page: ReadPage, video: FullScreenVideo, onClose: () -> Un
         }
     }
 }
+
+/** No page has arrived in this view yet, so there is nothing behind the one that did not. */
+private fun WebView.hasNoPage(): Boolean = copyBackForwardList().currentItem == null
 
 @SuppressLint("SetJavaScriptEnabled")
 private fun feedWebView(context: Context, video: FullScreenVideo, profile: String? = null) = FocusView(
