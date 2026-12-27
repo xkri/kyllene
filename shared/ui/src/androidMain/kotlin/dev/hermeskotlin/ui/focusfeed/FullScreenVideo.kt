@@ -3,8 +3,10 @@ package dev.hermeskotlin.ui.focusfeed
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.graphics.Color
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.widget.FrameLayout
@@ -68,6 +70,13 @@ internal class FullScreenVideo(private val activity: Activity?) : WebChromeClien
     }
 
     override fun onHideCustomView() = leave()
+
+    /** Notes what kept Reddit's page still, without the page's address, which the browser's own log line would have. */
+    override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+        val note = heldNote(message.message()) ?: return super.onConsoleMessage(message)
+        Log.w("FocusFeed", "Held still: $note")
+        return true
+    }
 
     /** Back to the page; nothing when no video fills the screen. */
     fun leave() {

@@ -4,8 +4,9 @@ package dev.hermeskotlin.ui.focusfeed
  * Keeps Reddit's site dark and to the point: its own top bar, ads, the prompts for its app and what only works signed
  * in (Join, Create Post) go, and so does the strip above a subreddit's name. Age checks, sign-in walls and "are you
  * human" pages are left alone. Runs before the page's own scripts, and again on what the page adds: never on all of a
- * long page for each small change, which made scrolling stutter. A page that Reddit left held still with nothing open
- * over it, as after a prompt that is hidden here, can be scrolled again.
+ * long page for each small change, which made scrolling stutter. A page that Reddit left held still with nothing to be
+ * seen over it, as after a prompt that is hidden here, can be scrolled again. What may hold a page that swipes don't
+ * move is written to the console for [heldNote].
  */
 internal const val REDDIT_LOOK_SCRIPT = """
 (function() {
@@ -30,7 +31,7 @@ internal const val REDDIT_LOOK_SCRIPT = """
     'a[href${'$'}="/submit"]', 'a[href*="/submit?"]',
     'shreddit-community-banner', '.community-banner', '[class*="community-banner"]', '[data-ff-off]'
   ].map(function(one) { return '\n' + one + ' { display: none !important; }'; }).join('') +
-    '\nhtml[data-ff-free], body[data-ff-free] { overflow-y: visible !important; position: static !important; touch-action: auto !important; }';
+    '\nhtml[data-ff-free]:not(#ff-1):not(#ff-2), body[data-ff-free]:not(#ff-1):not(#ff-2) { overflow-y: visible !important; position: static !important; touch-action: auto !important; }';
   var words = /^(join|create( a)? post|(open|view|continue|read)( this)?( post)?( in| on)?( the)?( reddit)? app|(get|use|try|download)( the)?( reddit)? app)${'$'}/i;
   var written = 'shreddit-comment, [slot="text-body"], [slot="comment"], .md, form';
   var frames = /nsfw|mature|over.?18|age.?(check|gate|verif)/i;
@@ -50,20 +51,27 @@ internal const val REDDIT_LOOK_SCRIPT = """
     });
     seen.forEach(act);
   }
-  // How Reddit holds the page still, and its light theme, are set on the two outermost elements. Neither is there yet
-  // when this first runs.
+  // How Reddit holds the page still, and its light theme, are set on the outermost elements. None is there yet when
+  // this first runs.
   var outer = new MutationObserver(function() { plan(); }), watched = [];
   function watch(e) {
     if (watched.indexOf(e) >= 0) return;
     watched.push(e);
     outer.observe(e, { attributes: true, attributeFilter: ['class', 'style', 'inert'] });
   }
+  // A page that insists on its light theme keeps the class for a while: taking turns with it would never end.
+  var turns = 0, turned = 0, strips = [];
   function look() {
     var root = document.documentElement;
     if (!root) return;
     watch(root);
-    if (root.classList.contains('theme-light')) root.classList.remove('theme-light');
-    if (!root.classList.contains('theme-dark')) root.classList.add('theme-dark');
+    if (Date.now() - turned > 10000) turns = 0;
+    if (turns < 10 && (root.classList.contains('theme-light') || !root.classList.contains('theme-dark'))) {
+      turns++;
+      turned = Date.now();
+      root.classList.remove('theme-light');
+      root.classList.add('theme-dark');
+    }
     if (!document.getElementById('ff-look')) {
       var style = document.createElement('style');
       style.id = 'ff-look';
@@ -72,6 +80,7 @@ internal const val REDDIT_LOOK_SCRIPT = """
     }
     if (!document.body) return;
     watch(document.body);
+    app().forEach(watch);
     each(pressed, function(e) {
       var text = e.textContent;
       if (text.length < 60 && words.test(text.replace(/\s+/g, ' ').trim()) && !e.closest(written)) off(e);
@@ -82,74 +91,181 @@ internal const val REDDIT_LOOK_SCRIPT = """
     });
     fresh = new Set();
     // A strip across the top with nothing in it. One that fills later comes back.
-    document.querySelectorAll('[data-ff-strip]').forEach(function(e) {
-      if (e.textContent.trim() || e.querySelector('img, video')) { e.removeAttribute('data-ff-strip'); e.removeAttribute('data-ff-off'); }
+    strips = strips.filter(function(e) {
+      if (!e.textContent.trim() && !e.querySelector('img, video')) return e.isConnected;
+      e.removeAttribute('data-ff-off');
     });
     if (window.scrollY < 10 && /^\/r\/[^\/]+\/?${'$'}/.test(location.pathname)) {
       // All are measured before any is hidden, or each one would have the page laid out again.
-      Array.prototype.filter.call(document.querySelectorAll('main div, shreddit-app div'), function(e) {
+      outsidePosts().filter(function(e) {
+        if (strips.indexOf(e) >= 0) return false;
         var box = e.getBoundingClientRect();
         if (box.top > 220 || box.height < 24 || box.height > 220 || box.width < innerWidth * 0.85 || e.textContent.trim()) return false;
         return !e.shadowRoot && !e.querySelector('img, video, svg, input, button, a') &&
           !Array.prototype.some.call(e.querySelectorAll('*'), function(x) { return x.tagName.indexOf('-') > 0; });
-      }).forEach(function(e) { e.setAttribute('data-ff-strip', ''); off(e); });
+      }).forEach(function(e) { strips.push(e); off(e); });
     }
     letGo();
   }
+  /** The page's divs without those of its posts, which are most of a long page. */
+  function outsidePosts() {
+    var all = [], top = document.querySelector('shreddit-app') || document.querySelector('main');
+    if (!top) return all;
+    var walk = document.createTreeWalker(top, NodeFilter.SHOW_ELEMENT, function(e) {
+      if (/^(SHREDDIT-(POST|COMMENT|AD-POST)|ARTICLE)${'$'}/.test(e.tagName)) return NodeFilter.FILTER_REJECT;
+      return e.tagName === 'DIV' ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+    });
+    while (walk.nextNode()) all.push(walk.currentNode);
+    return all;
+  }
 
   // What holds the page still: a dialog, a picture or a menu does so rightly, and only for as long as it is there.
-  var heldSince = 0, again = 0;
-  function holders() {
-    return [document.documentElement, document.body].filter(function(e) {
-      var is = getComputedStyle(e);
-      return /hidden|clip/.test(is.overflowY) || is.position === 'fixed' || is.touchAction === 'none' || e.inert;
-    });
-  }
-  /** Whether something lies over the page, also inside Reddit's own elements. */
-  function covered() {
-    var room = innerWidth * innerHeight;
-    var boxes = document.querySelectorAll('dialog[open], [aria-modal="true"], [role="dialog"], [role="alertdialog"], #blocking-modal, [id*="nsfw"], [bundlename*="nsfw"]');
-    for (var i = 0; i < boxes.length; i++) {
-      var box = boxes[i].getBoundingClientRect();
-      if (box.width * box.height > room * 0.1 && getComputedStyle(boxes[i]).visibility !== 'hidden') return true;
+  var heldSince = 0, again = 0, content = [];
+  /** What the page's own content is in. Kept while it is there: a long page is slow to search. */
+  function app() {
+    if (content.length < 2 || !content.every(function(e) { return e.isConnected; })) {
+      content = ['shreddit-app', 'main'].map(function(one) { return document.querySelector(one); }).filter(Boolean);
     }
-    return [[0.5, 0.5], [0.5, 0.15], [0.5, 0.85], [0.05, 0.5]].some(function(spot) {
-      var x = innerWidth * spot[0], y = innerHeight * spot[1], e = document.elementFromPoint(x, y), deep = 0;
-      while (e && e.shadowRoot && deep++ < 12) {
-        var inner = e.shadowRoot.elementFromPoint(x, y);
-        if (!inner || inner === e) break;
-        e = inner;
-      }
-      while (e && e !== document.body && e !== document.documentElement) {
-        if (getComputedStyle(e).position === 'fixed') {
-          var size = e.getBoundingClientRect();
-          if (size.width * size.height > room * 0.25) return true;
-        }
-        e = e.assignedSlot || e.parentElement || (e.getRootNode() || {}).host;
-      }
-      return false;
+    return content;
+  }
+  function holds(e) {
+    var is = getComputedStyle(e);
+    return /hidden|clip/.test(is.overflowY) || is.position === 'fixed' || is.touchAction === 'none' || e.inert;
+  }
+  function holders() {
+    return [document.documentElement, document.body].filter(holds)
+      .concat(app().filter(function(e) { return e.inert; }));
+  }
+
+  // Styles set on an element itself where the page's own sheets are stronger than this one, and what stood there before.
+  var forced = [];
+  function force(e, name, value) {
+    // The page may have written over it since.
+    forced = forced.filter(function(one) { return one[0] !== e || one[1] !== name; });
+    forced.push([e, name, e.style.getPropertyValue(name), e.style.getPropertyPriority(name)]);
+    e.style.setProperty(name, value, 'important');
+  }
+  function unforce() {
+    forced.forEach(function(one) {
+      // What the page has written there since is its own.
+      if (one[0].style.getPropertyPriority(one[1]) === 'important') one[0].style.setProperty(one[1], one[2], one[3]);
     });
+    forced = [];
+  }
+
+  function at(x, y) {
+    var e = document.elementFromPoint(x, y), deep = 0;
+    while (e && e.shadowRoot && deep++ < 12) {
+      var inner = e.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === e) break;
+      e = inner;
+    }
+    return e;
+  }
+  /** Whether [e] itself draws anything at a place, before how faint it is. */
+  function draws(e, x, y, first) {
+    var box = e.getBoundingClientRect(), is = getComputedStyle(e);
+    if (x < box.left || x > box.right || y < box.top || y > box.bottom) return false;
+    if (first && (/^(img|video|canvas|iframe|input|textarea|svg|path|use)${'$'}/i.test(e.tagName) ||
+      Array.prototype.some.call(e.childNodes, function(n) { return n.nodeType === 3 && n.data.trim(); }))) return true;
+    if (is.backgroundImage !== 'none' || (is.backdropFilter || 'none') !== 'none') return true;
+    var color = is.backgroundColor, alpha = /^rgba|\//.test(color) ? parseFloat(color.split(/[,\/]/).pop()) : color === 'transparent' ? 0 : 1;
+    return alpha > 0.05;
+  }
+  var dialogs = 'dialog[open], [aria-modal="true"], [role="dialog"], [role="alertdialog"], #blocking-modal, [id*="nsfw"], [bundlename*="nsfw"]';
+  var menus = '[role="menu"], [role="listbox"], [popover]';
+  /** At how many of the places looked at [e] has to be seen to lie over the page; 0 when it is a part of the page. */
+  function needed(e) {
+    var is = getComputedStyle(e).position;
+    var need = e.matches(dialogs) ? 5 : /fixed|absolute/.test(is) && e.matches(menus) ? 2 : is === 'fixed' ? 7 : 0;
+    return need && e.querySelector('main') ? 0 : need;
+  }
+  /** What the user sees lying over the page, also inside Reddit's own elements; null when there is nothing. */
+  function over() {
+    // Most places share what they are in, so each element of the page is looked at once.
+    var page = new Set([document.body, document.documentElement]), seen = new Map();
+    for (var i = 0; i < 50; i++) {
+      var x = innerWidth * (i % 5 + 0.5) / 5, y = innerHeight * (Math.floor(i / 5) + 0.5) / 10;
+      var chain = [], need = 0, e = at(x, y);
+      while (e && !page.has(e) && !need) {
+        chain.push(e);
+        need = needed(e);
+        if (!need) e = e.assignedSlot || e.parentElement || (e.getRootNode() || {}).host;
+      }
+      if (!need) { chain.forEach(function(one) { page.add(one); }); continue; }
+      if (!chain.some(function(one, n) { return draws(one, x, y, !n); })) continue;
+      var clear = 1;
+      chain.forEach(function(one) { clear *= getComputedStyle(one).opacity; });
+      for (var up = e; (up = up.assignedSlot || up.parentElement || (up.getRootNode() || {}).host);) clear *= getComputedStyle(up).opacity;
+      if (clear <= 0.05) continue;
+      seen.set(e, (seen.get(e) || 0) + 1);
+      if (seen.get(e) >= need) return e;
+    }
+    return null;
+  }
+
+  function free(held) {
+    var top = getComputedStyle(document.body).position === 'fixed' ? -parseFloat(document.body.style.top) || 0 : 0;
+    held.forEach(function(e) {
+      e.inert = false;
+      if (e !== document.documentElement && e !== document.body) return;
+      e.setAttribute('data-ff-free', '');
+      if (!holds(e)) return;
+      force(e, 'overflow-y', 'visible');
+      force(e, 'position', 'static');
+      force(e, 'touch-action', 'auto');
+    });
+    if (top > 0) window.scrollTo(0, top);
   }
   function letGo() {
     clearTimeout(again);
-    var marked = document.querySelectorAll('[data-ff-free]'), held = holders();
-    if (!marked.length && !held.length) { heldSince = 0; return; }
-    if (covered()) {
+    var marked = [document.documentElement, document.body].filter(function(e) { return e.hasAttribute('data-ff-free'); }), held = holders();
+    if (!marked.length && !held.length && !forced.length) { heldSince = 0; return; }
+    if (over()) {
       marked.forEach(function(e) { e.removeAttribute('data-ff-free'); });
+      unforce();
       heldSince = 0;
     } else if (held.length) {
       // A dialog can come a moment after its page is held, so one look is not enough.
       if (!heldSince) heldSince = Date.now();
       if (Date.now() - heldSince >= 500) {
         heldSince = 0;
-        var top = getComputedStyle(document.body).position === 'fixed' ? -parseFloat(document.body.style.top) || 0 : 0;
-        held.forEach(function(e) { e.inert = false; e.setAttribute('data-ff-free', ''); });
-        if (top > 0) window.scrollTo(0, top);
-        return;
+        return free(held);
       }
     } else return;
     again = setTimeout(function() { try { letGo(); } catch (e) {} }, 600);
   }
+
+  // A page that stands where it stood after the swipe before is stuck: what may hold it is noted, and looked at again.
+  // Nothing listens for scrolling or measures while a finger is down: on a long page that alone makes it stutter.
+  var from = null, stood = -1, notes = 0, warn = console.warn;
+  function name(e) {
+    var is = getComputedStyle(e), box = e.getBoundingClientRect();
+    return [e.tagName.toLowerCase(), is.position, is.overflowY, is.touchAction.replace(/ /g, '-'), is.opacity, Math.round(box.width) + 'x' + Math.round(box.height)].join('/');
+  }
+  function stuck(up) {
+    var before = stood;
+    stood = scrollY;
+    if (stood !== before || notes >= 8) return;
+    var held = holders(), room = up ? document.documentElement.scrollHeight - innerHeight - scrollY : scrollY;
+    // At its end a page rightly stays where it is.
+    if (room < 3 && !held.length) return;
+    notes++;
+    var seen = over(), spot = at(innerWidth / 2, innerHeight / 2);
+    warn.call(console, ['ff-held seen=' + (seen ? name(seen) : 'no'), 'room=' + Math.round(room), 'held=' + held.map(name),
+      'html=' + name(document.documentElement), 'body=' + name(document.body), 'spot=' + (spot ? name(spot) : '')].join(' '));
+    letGo();
+  }
+  function hear(what, act) { window.addEventListener(what, act, { capture: true, passive: true }); }
+  hear('touchstart', function(event) {
+    from = event.touches.length === 1 ? event.touches[0] : null;
+  });
+  hear('touchend', function(event) {
+    var to = event.changedTouches[0], down = from && to.clientY - from.clientY;
+    if (!from || Math.abs(down) < 60 || Math.abs(down) < 2 * Math.abs(to.clientX - from.clientX)) return;
+    // The page hears of its own scrolling a frame or two later.
+    setTimeout(function() { try { stuck(down < 0); } catch (e) {} }, 300);
+  });
 
   // The longer a look takes on this phone, the longer the page is left alone after it.
   var due = 0, rest = 80;
