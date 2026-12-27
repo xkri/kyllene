@@ -12,6 +12,12 @@ class HeldNoteTest {
     }
 
     @Test
+    fun saysWhatWasDone() {
+        assertEquals("did=pass seen=no", heldNote("ff-held did=pass seen=no"))
+        assertEquals("did=free", heldNote("ff-held did=free id=sheet url=words"))
+    }
+
+    @Test
     fun leavesOtherLinesAlone() {
         assertNull(heldNote(null))
         assertNull(heldNote("Something failed at https://site.example/?q=words"))

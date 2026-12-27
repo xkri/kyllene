@@ -97,5 +97,37 @@ class FocusFeedLinkTest {
         assertEquals(true, isRedditPage("https://www.reddit.com/search/?q=a"))
         assertEquals(false, isRedditPage("https://i.redd.it/photo.jpg"))
         assertEquals(false, isRedditPage("https://notreddit.com/r/android/"))
+        assertEquals(true, isRedditPage("https://redd.it/1abc2d"))
+        assertEquals(false, isRedditPage("https://v.redd.it/1abc2d"))
+    }
+
+    @Test
+    fun redditsHomeIsKnown() {
+        for (home in listOf("https://www.reddit.com", "https://www.reddit.com/", "https://www.reddit.com/?x=1")) {
+            assertEquals(true, redditHome(home), home)
+        }
+        for (other in listOf("https://www.reddit.com/r/a/", "https://redd.it/", "https://example.com/")) {
+            assertEquals(false, redditHome(other), other)
+        }
+    }
+
+    @Test
+    fun signingInToRedditIsKnown() {
+        for (signIn in listOf(
+            "https://www.reddit.com/login/?dest=https%3A%2F%2Fexample.com",
+            "https://www.reddit.com/register",
+            "https://old.reddit.com/password",
+            "https://www.reddit.com/account/login",
+            "https://accounts.reddit.com/",
+            "https://www.reddit.com/api/v1/authorize?client_id=a",
+            "https://www.reddit.com/api/v1/authorize.compact?client_id=a",
+        )) assertEquals(true, redditSignIn(signIn), signIn)
+        for (other in listOf(
+            "https://www.reddit.com/r/login/",
+            "https://www.reddit.com/user/api/",
+            "https://www.reddit.com/r/popular/",
+            "https://notreddit.com/login",
+            "reddit://reddit/login",
+        )) assertEquals(false, redditSignIn(other), other)
     }
 }

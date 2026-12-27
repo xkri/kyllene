@@ -94,10 +94,30 @@ internal fun redditStep(link: String, allowedSubs: Set<String>): RedditStep {
     return if (open) RedditStep.Stay else RedditStep.Locked
 }
 
-/** Whether [link] is a page of Reddit's site, rather than a picture or a video on its other hosts. */
+/**
+ * Whether [link] is a page of Reddit's site, its short links too, rather than a picture or a video on its other hosts.
+ */
 internal fun isRedditPage(link: String): Boolean {
     val host = focusFeedLinkHost(link)
-    return isRedditHost(host) && host != "out.reddit.com" && link.substringBefore(':').lowercase() in setOf("https", "http")
+    val site = isRedditHost(host) && host != "out.reddit.com" || host == "redd.it"
+    return site && link.substringBefore(':').lowercase() in setOf("https", "http")
+}
+
+/** Whether [link] is Reddit's own home feed, which is where signing in ends when nothing else was asked for. */
+internal fun redditHome(link: String): Boolean =
+    isRedditPage(link) && focusFeedLinkHost(link) != "redd.it" && pathOf(link) == "/"
+
+private val REDDIT_SIGN_IN_PAGES = setOf("login", "register", "account", "password")
+
+/** Whether [link] is where Reddit signs someone in, or asks them to let another site use their account. */
+internal fun redditSignIn(link: String): Boolean {
+    if (!isRedditPage(link)) return false
+    if (focusFeedLinkHost(link) == "accounts.reddit.com") return true
+    val parts = pathOf(link).split('/').filter { it.isNotEmpty() }.map { it.lowercase() }
+    val first = parts.firstOrNull() ?: return false
+    // "authorize.compact" is the same page drawn for phones.
+    return first in REDDIT_SIGN_IN_PAGES ||
+        first == "api" && parts.getOrNull(1) == "v1" && parts.getOrNull(2)?.substringBefore('.') == "authorize"
 }
 
 /** What a Reddit address shows, however it is written: a post has several addresses, which Reddit swaps while it loads. */

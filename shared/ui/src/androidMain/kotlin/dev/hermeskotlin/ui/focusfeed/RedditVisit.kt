@@ -97,7 +97,7 @@ internal class RedditVisit(
                 PageVerdict.Show -> {
                     covered = false
                     // After a step back too, which loads nothing: the page before may have left this one held still.
-                    view.evaluateJavascript(REDDIT_LOOK_SCRIPT, null)
+                    view.tend()
                     return onChange(this@RedditVisit)
                 }
                 PageVerdict.GiveUp -> {
@@ -118,7 +118,10 @@ internal class RedditVisit(
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(view.settings, true)
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            runCatching { WebViewCompat.addDocumentStartJavaScript(view, REDDIT_LOOK_SCRIPT, setOf("https://*.reddit.com")) }
+            // The rescue first: it has to be there before the page's own scripts make closed shadow roots.
+            for (script in listOf(pageRescueScript(eager = true), REDDIT_LOOK_SCRIPT)) {
+                runCatching { WebViewCompat.addDocumentStartJavaScript(view, script, setOf("https://*.reddit.com")) }
+            }
         }
         view.setOnTouchListener { _, event ->
             if (event.actionMasked == MotionEvent.ACTION_DOWN) touched = true
@@ -147,11 +150,11 @@ internal class RedditVisit(
 
         override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) = cover()
 
-        override fun onPageCommitVisible(view: WebView, url: String?) = view.evaluateJavascript(REDDIT_LOOK_SCRIPT, null)
+        override fun onPageCommitVisible(view: WebView, url: String?) = view.tend()
 
         override fun onPageFinished(view: WebView, url: String?) {
             settling.finished = true
-            view.evaluateJavascript(REDDIT_LOOK_SCRIPT, null)
+            view.tend()
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -180,6 +183,12 @@ internal class RedditVisit(
             }
             onChange(this@RedditVisit)
         }
+    }
+
+    /** Has the page looked at again, or for the first time where scripts can't be there from a document's start. */
+    private fun WebView.tend() {
+        evaluateJavascript(pageRescueScript(eager = true), null)
+        evaluateJavascript(REDDIT_LOOK_SCRIPT, null)
     }
 
     private fun cover() {

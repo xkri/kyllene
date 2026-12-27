@@ -86,7 +86,8 @@ private fun parseAllowedSubs(rawJson: String?): Set<String> =
 /**
  * The feed in a WebView. Videos can fill the screen, web pages (a Hacker News article) open over the feed, which
  * stays as it was underneath, and YouTube and X links go to their own apps, where the user is signed in. Reddit's own
- * site shows in the window the feed draws for it, see [RedditWindow].
+ * site shows in the window the feed draws for it, see [RedditWindow]. A link to Reddit keeps to the same rules when it
+ * is tapped on an article, and then opens over that.
  */
 @Composable
 actual fun FocusFeedPage(url: String, onClose: () -> Unit) {
@@ -121,6 +122,8 @@ private fun FocusFeed(url: String, onClose: () -> Unit) {
     val video = remember(context) { FullScreenVideo(context.findActivity()) }
     var reading by remember { mutableStateOf<ReadPage?>(null) }
     var pane by remember { mutableStateOf<RedditVisit?>(null) }
+    // Reddit opened from an article: over the article, which is there again on the way back.
+    var paneOverReader by remember { mutableStateOf<RedditVisit?>(null) }
     // The feed's own page is there; and how many views it has used up.
     var ready by remember { mutableStateOf(false) }
     // The feed's page could not be loaded at all.
@@ -136,6 +139,44 @@ private fun FocusFeed(url: String, onClose: () -> Unit) {
             FocusFeedLink.X -> context.openInApp(X_APP, link) { links.openUri(link) }
             FocusFeedLink.Page -> reading = ReadPage(link, filtered = false)
             FocusFeedLink.Feed, FocusFeedLink.Other -> Unit
+        }
+    }
+
+    // A web page linked to from Reddit over an article takes that article's place; apps open with Reddit left as it is.
+    fun leaveRedditOverArticle(link: String) {
+        if (focusFeedLink(link, url) == FocusFeedLink.Page) {
+            paneOverReader?.end(later = true)
+            paneOverReader = null
+        }
+        openOutside(link)
+    }
+
+    // A page of Reddit's site, over the feed or, [overArticle], over the article it was linked from. A subreddit
+    // that is not one of the user's opens only when its link was tapped in the feed itself.
+    fun openReddit(feed: WebView, link: String, overArticle: Boolean, opened: () -> Unit = {}) {
+        feed.evaluateJavascript("localStorage.getItem('ff.rdallowed')") { raw ->
+            val subs = parseAllowedSubs(raw) + setOfNotNull(if (overArticle) null else subredditFromUrl(link))
+            when {
+                redditStep(link, subs) == RedditStep.Stay -> {
+                    val visit = RedditVisit(
+                        feedWebView(context, video, profile = READER_PROFILE),
+                        link,
+                        subs,
+                        onLocked = { Toast.makeText(context, "Only your subreddits open here", Toast.LENGTH_SHORT).show() },
+                        onOutside = if (overArticle) ::leaveRedditOverArticle else ::openOutside,
+                    )
+                    if (overArticle) {
+                        paneOverReader?.end(later = true)
+                        paneOverReader = visit
+                    } else {
+                        pane?.end(later = true)
+                        pane = visit
+                    }
+                    opened()
+                }
+                redditSignIn(link) -> reading = ReadPage(link, filtered = false)
+                else -> Toast.makeText(context, "Only your subreddits open here", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -181,21 +222,7 @@ private fun FocusFeed(url: String, onClose: () -> Unit) {
                         FocusFeedLink.YouTube -> context.openInApp(YOUTUBE_APP, link) { links.openUri(link) }
                         FocusFeedLink.X -> context.openInApp(X_APP, link) { links.openUri(link) }
                         FocusFeedLink.Page -> if (isRedditPage(link)) {
-                            view.evaluateJavascript("localStorage.getItem('ff.rdallowed')") { raw ->
-                                val subs = parseAllowedSubs(raw) + setOfNotNull(subredditFromUrl(link))
-                                if (redditStep(link, subs) == RedditStep.Stay) {
-                                    pane?.end(later = true)
-                                    pane = RedditVisit(
-                                        feedWebView(context, video, profile = READER_PROFILE),
-                                        link,
-                                        subs,
-                                        onLocked = { Toast.makeText(context, "Only your subreddits open here", Toast.LENGTH_SHORT).show() },
-                                        onOutside = ::openOutside,
-                                    )
-                                } else {
-                                    reading = ReadPage(link, filtered = false)
-                                }
-                            }
+                            openReddit(view, link, overArticle = false)
                         } else {
                             view.evaluateJavascript("localStorage.getItem('ff.filter')") { on ->
                                 reading = ReadPage(link, filtered = on != "\"0\"")
@@ -223,14 +250,14 @@ private fun FocusFeed(url: String, onClose: () -> Unit) {
         player?.begin()
         onDispose { player?.end() }
     }
-    val covered = pane != null || reading != null
+    val covered = pane != null || reading != null || paneOverReader != null
     DisposableEffect(player, covered) {
         player?.covered = covered
         onDispose {}
     }
     val site = window.visible?.view
     DisposableEffect(feed, site) {
-        video.page = site ?: feed
+        video.base = site ?: feed
         onDispose { video.leave() }
     }
     DisposableEffect(feed) {
@@ -240,10 +267,11 @@ private fun FocusFeed(url: String, onClose: () -> Unit) {
         onDispose {
             video.leave()
             pane?.end(later = false)
+            paneOverReader?.end(later = false)
             window.end()
         }
     }
-    PlatformBackHandler(enabled = pane == null && reading == null) {
+    PlatformBackHandler(enabled = pane == null && reading == null && paneOverReader == null) {
         when {
             video.showing -> video.leave()
             window.stepBack() -> Unit
@@ -281,7 +309,27 @@ private fun FocusFeed(url: String, onClose: () -> Unit) {
                 onOpenExternal = { runCatching { links.openUri(visit.address) } },
             )
         }
-        reading?.let { page -> PageReader(page, video, onClose = { reading = null }) }
+        reading?.let { page ->
+            PageReader(
+                page,
+                video,
+                covered = paneOverReader != null,
+                onReddit = { link, opened -> openReddit(feed, link, overArticle = true, opened) },
+                onClose = { reading = null },
+            )
+        }
+        // After the reader, to lie over it; the reader keeps its place above, or it would be built anew.
+        paneOverReader?.let { visit ->
+            RedditPane(
+                visit = visit,
+                video = video,
+                onClose = {
+                    visit.end(later = true)
+                    paneOverReader = null
+                },
+                onOpenExternal = { runCatching { links.openUri(visit.address) } },
+            )
+        }
     }
 }
 
@@ -290,11 +338,10 @@ private fun FocusFeed(url: String, onClose: () -> Unit) {
 private fun RedditPane(visit: RedditVisit, video: FullScreenVideo, onClose: () -> Unit, onOpenExternal: () -> Unit) {
     DisposableEffect(visit) {
         visit.show()
-        val feed = video.page
-        video.page = visit.view
+        video.cover(visit.view)
         onDispose {
             video.leave()
-            video.page = feed
+            video.uncover(visit.view)
         }
     }
     PlatformBackHandler(enabled = true) {
@@ -338,19 +385,47 @@ private fun RedditPane(visit: RedditVisit, video: FullScreenVideo, onClose: () -
 
 /**
  * One web page over the feed (an article, Reddit), with its way back: Back walks the page's own history first,
- * then closes it. A site the user signs in to there stays signed in.
+ * then closes it. A site the user signs in to there stays signed in. Reddit's pages don't load here, apart from
+ * signing in: they go to [onReddit].
  */
 @Composable
-private fun PageReader(page: ReadPage, video: FullScreenVideo, onClose: () -> Unit) {
+private fun PageReader(
+    page: ReadPage,
+    video: FullScreenVideo,
+    covered: Boolean,
+    onReddit: (String, () -> Unit) -> Unit,
+    onClose: () -> Unit,
+) {
     val context = LocalContext.current
     val links by rememberUpdatedState(LocalUriHandler.current)
+    val reddit by rememberUpdatedState(onReddit)
     var address by remember(page) { mutableStateOf(page.url) }
     var there by remember(page) { mutableStateOf(false) }
+    // Since a sign-in page was shown, also while another provider has the screen, until the article's site is back.
+    var signingIn by remember(page) { mutableStateOf(redditSignIn(page.url)) }
+    // The site shown before sign-in, which a redirect may have made another one than the link's.
+    var signInFrom by remember(page) { mutableStateOf(focusFeedLinkHost(page.url)) }
     val view = remember(page) {
         feedWebView(context, video, profile = READER_PROFILE).apply {
+            // Only steps in after a swipe that moved nothing.
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                runCatching { WebViewCompat.addDocumentStartJavaScript(this, pageRescueScript(eager = false), setOf("*")) }
+            }
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val link = request.url.toString()
+                    // Signing in to Reddit, also for another site, stays here.
+                    if (request.isForMainFrame && isRedditPage(link) && !redditSignIn(link)) {
+                        there = true
+                        if (signingIn && redditHome(link)) {
+                            onClose() // signed in, and nothing else was asked for
+                        } else {
+                            // A sign-in gives way only to a page that opens: a locked one leaves it where it is.
+                            reddit(link) { if (signingIn) onClose() }
+                            if (view.hasNoPage()) onClose()
+                        }
+                        return true
+                    }
                     // Pages only: nothing here may start another app by itself.
                     val stopped = when (focusFeedLink(link, page.url)) {
                         FocusFeedLink.Other -> true
@@ -371,6 +446,7 @@ private fun PageReader(page: ReadPage, video: FullScreenVideo, onClose: () -> Un
 
                 override fun onPageCommitVisible(view: WebView, url: String?) {
                     there = true
+                    view.evaluateJavascript(pageRescueScript(eager = false), null)
                 }
 
                 override fun onPageFinished(view: WebView, url: String?) {
@@ -383,7 +459,24 @@ private fun PageReader(page: ReadPage, video: FullScreenVideo, onClose: () -> Un
                 }
 
                 override fun doUpdateVisitedHistory(view: WebView, visited: String?, isReload: Boolean) {
-                    if (!visited.isNullOrEmpty()) address = visited
+                    if (visited.isNullOrEmpty()) return
+                    // Reddit also changes pages without loading them, which no client is asked about before.
+                    if (isRedditPage(visited) && !redditSignIn(visited)) {
+                        if (signingIn && redditHome(visited)) {
+                            onClose()
+                        } else {
+                            reddit(visited) { if (signingIn) onClose() }
+                            if (view.canGoBack()) view.goBack() else onClose()
+                        }
+                        return
+                    }
+                    if (redditSignIn(visited)) {
+                        if (!signingIn) signInFrom = focusFeedLinkHost(address)
+                        signingIn = true
+                    } else if (focusFeedLinkHost(visited) == signInFrom) {
+                        signingIn = false
+                    }
+                    address = visited
                 }
             }
             // A PDF or other file is not a page: it goes to the browser, instead of loading here for ever.
@@ -400,12 +493,19 @@ private fun PageReader(page: ReadPage, video: FullScreenVideo, onClose: () -> Un
         there = true
     }
     DisposableEffect(view) {
-        val feed = video.page
-        video.page = view
+        video.cover(view)
         onDispose {
             video.leave()
-            video.page = feed
+            video.uncover(view)
             view.destroy()
+        }
+    }
+    // Reddit over the article: nothing may play on underneath.
+    if (covered) {
+        DisposableEffect(view) {
+            view.evaluateJavascript(REDDIT_QUIET_SCRIPT, null)
+            view.onPause()
+            onDispose { view.onResume() }
         }
     }
     PlatformBackHandler(enabled = true) {

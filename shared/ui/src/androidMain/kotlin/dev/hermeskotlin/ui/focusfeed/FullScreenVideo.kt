@@ -30,8 +30,22 @@ internal class FullScreenVideo(private val activity: Activity?) : WebChromeClien
     private var finished: CustomViewCallback? = null
     private var orientationBefore = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
 
+    /** The feed's own view, or Reddit's in its window. */
+    var base: WebView? = null
+
+    // What lies over [base], the topmost last. Kept as a list: covers come and go in one step, in no set order.
+    private val covers = mutableListOf<WebView>()
+
     /** The view whose page may ask for the full screen; asked for the video's shape. */
-    var page: WebView? = null
+    val page: WebView? get() = covers.lastOrNull() ?: base
+
+    fun cover(view: WebView) {
+        covers += view
+    }
+
+    fun uncover(view: WebView) {
+        covers -= view
+    }
 
     override fun onShowCustomView(view: View, callback: CustomViewCallback) {
         val activity = activity
@@ -71,7 +85,7 @@ internal class FullScreenVideo(private val activity: Activity?) : WebChromeClien
 
     override fun onHideCustomView() = leave()
 
-    /** Notes what kept Reddit's page still, without the page's address, which the browser's own log line would have. */
+    /** Notes what kept a page still, without the page's address, which the browser's own log line would have. */
     override fun onConsoleMessage(message: ConsoleMessage): Boolean {
         val note = heldNote(message.message()) ?: return super.onConsoleMessage(message)
         Log.w("FocusFeed", "Held still: $note")
